@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Micro HaxBall - Firestore Multiplayer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #2c3e50;
+            overflow: hidden;
+            touch-action: none;
+            user-select: none;
+        }
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        canvas {
+            background: #4a6e46; /* Grass Green */
+            border: 4px solid #ecf0f1;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            border-radius: 4px;
+        }
+        .ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+        }
+        .interactive {
+            pointer-events: auto;
+        }
+        .panel {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 2rem;
+            border-radius: 1rem;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            text-align: center;
+            max-width: 400px;
+            width: 90%;
+        }
+        /* Custom Goal patterns */
+        .pattern-checkers {
+            background-image: linear-gradient(45deg, #41623e 25%, transparent 25%), 
+                              linear-gradient(-45deg, #41623e 25%, transparent 25%), 
+                              linear-gradient(45deg, transparent 75%, #41623e 75%), 
+                              linear-gradient(-45deg, transparent 75%, #41623e 75%);
+            background-size: 40px 40px;
+            background-position: 0 0, 0 20px, 20px -20px, -20px 0px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+    
+    <!-- Login / Loading Overlay -->
+    <div id="loading-screen" class="ui-layer interactive bg-slate-900 z-50 text-white">
+        <div class="text-2xl font-bold mb-4">Connecting to Network...</div>
+        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-white"></div>
+    </div>
+
+    <!-- Main Menu -->
+    <div id="main-menu" class="ui-layer interactive hidden">
+        <div class="panel">
+            <h1 class="text-3xl font-bold text-slate-800 mb-2">Micro HaxBall</h1>
+            <p class="text-sm text-slate-500 mb-6">Physics Multiplayer Demo</p>
+            
+            <div class="space-y-3">
+                <button onclick="app.createGame()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded transition">
+                    Create Room
+                </button>
+                
+                <div class="relative">
+                    <div class="absolute inset-0 flex items-center">
+                        <div class="w-full border-t border-gray-300"></div>
+                    </div>
+                    <div class="relative flex justify-center text-sm">
+                        <span class="px-2 bg-white text-gray-500">Or Join Room</span>
+                    </div>
+                </div>
+
+                <div class="flex space-x-2">
+                    <input type="text" id="join-code" placeholder="Room Code" class="flex-1 border border-gray-300 rounded px-3 py-2 text-slate-800 uppercase font-mono">
+                    <button onclick="app.joinGame()" class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded transition">
+                        Join
+                    </button>
+                </div>
+            </div>
+            
+            <p id="menu-status" class="mt-4 text-sm text-red-500 h-5"></p>
+        </div>
+    </div>
+
+    <!-- Lobby / Waiting -->
+    <div id="lobby-screen" class="ui-layer interactive hidden">
+        <div class="panel">
+            <h2 class="text-xl font-bold text-slate-800 mb-4">Waiting for Opponent...</h2>
+            <div class="bg-slate-100 p-4 rounded mb-4">
+                <div class="text-xs text-slate-500 uppercase">Room Code</div>
+                <div id="room-code-display" class="text-4xl font-mono font-bold text-blue-600 tracking-widest select-all">----</div>
+            </div>
+            <p class="text-sm text-slate-600 mb-4">Share this code with a friend.</p>
+            <button onclick="app.cancelGame()" class="text-red-500 hover:text-red-700 text-sm underline">Cancel</button>
+        </div>
+    </div>
+
+    <!-- Game HUD -->
+    <div id="game-hud" class="ui-layer hidden justify-between pointer-events-none p-4">
+        <div class="flex justify-between w-full max-w-4xl mx-auto mt-2">
+            <div class="text-center">
+                <div class="text-red-500 font-bold text-xl">RED (Host)</div>
+                <div id="score-red" class="text-5xl font-mono font-bold text-white drop-shadow-lg">0</div>
+            </div>
+            <div class="bg-black/30 px-4 py-2 rounded h-min text-white text-xs backdrop-blur-sm font-mono">
+                TIME: <span id="game-timer">00:00</span>
+            </div>
+            <div class="text-center">
+                <div class="text-blue-400 font-bold text-xl">BLUE (Guest)</div>
+                <div id="score-blue" class="text-5xl font-mono font-bold text-white drop-shadow-lg">0</div>
+            </div>
+        </div>
+        <div id="latency-warning" class="absolute bottom-4 left-0 right-0 text-center text-white/50 text-xs hidden">
+            Network Lag Detected
+        </div>
+    </div>
+    
+    <!-- Winner Overlay -->
+    <div id="winner-screen" class="ui-layer interactive hidden bg-black/80">
+        <div class="panel">
+            <h2 id="winner-text" class="text-3xl font-bold text-slate-800 mb-2">Red Wins!</h2>
+            <button onclick="app.resetGame()" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-6 rounded mt-4">
+                Play Again
+            </button>
+            <button onclick="window.location.reload()" class="block w-full mt-4 text-slate-500 text-sm hover:underline">Exit to Menu</button>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, collection, doc, setDoc, onSnapshot, updateDoc, deleteDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // --- Constants & Config ---
+    const PITCH_WIDTH = 800;
+    const PITCH_HEIGHT = 400;
+    const PLAYER_RADIUS = 15;
+    const BALL_RADIUS = 10;
+    const GOAL_HEIGHT = 140;
+    const PHYSICS_RATE = 60; // Hz
+    const NETWORK_RATE = 100; // ms between updates (throttle)
+    
+    const firebaseConfig = {
+      apiKey: "AIzaSyA9Bf0iNZ0H5stLOENOmpFjHX88kI7G_JA",
+      authDomain: "project-haxball.firebaseapp.com",
+      projectId: "project-haxball",
+      storageBucket: "project-haxball.firebasestorage.app",
+      messagingSenderId: "253155133082",
+      appId: "1:253155133082:web:68c3f8288c5d12a186c123",
+      measurementId: "G-X4973V1LNC"
+    };
+    const appId = 'Micro HaxBall';
+    
+    const appInit = initializeApp(firebaseConfig);
+    const auth = getAuth(appInit);
+    const db = getFirestore(appInit);
+
+    // --- Game State & Logic Class ---
+    class HaxGame {
+        constructor() {
+            this.canvas = document.getElementById('gameCanvas');
+            this.ctx = this.canvas.getContext('2d');
+            this.resize();
+            
+            this.user = null;
+            this.gameId = null;
+            this.role = null; // 'host' or 'guest'
+            this.unsubGame = null;
+            
+            // Game Objects
+            this.state = {
+                status: 'waiting', // waiting, playing, ended
+                p1: { x: 100, y: PITCH_HEIGHT/2, vx: 0, vy: 0, color: '#e74c3c' }, // Red (Host)
+                p2: { x: PITCH_WIDTH-100, y: PITCH_HEIGHT/2, vx: 0, vy: 0, color: '#3498db' }, // Blue (Guest)
+                ball: { x: PITCH_WIDTH/2, y: PITCH_HEIGHT/2, vx: 0, vy: 0 },
+                score: { red: 0, blue: 0 },
+                time: 0
+            };
+
+            // Inputs
+            this.keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, ' ': false, KeyW: false, KeyS: false, KeyA: false, KeyD: false, ShiftLeft: false };
+            this.remoteInput = { x: 0, y: 0, kick: false }; // Input from the other player
+
+            // Loop control
+            this.lastTime = 0;
+            this.lastNetworkUpdate = 0;
+            this.gameLoopId = null;
+
+            // Bindings
+            window.addEventListener('resize', () => this.resize());
+            window.addEventListener('keydown', (e) => this.handleKey(e, true));
+            window.addEventListener('keyup', (e) => this.handleKey(e, false));
+        }
+
+        resize() {
+            // Fit canvas maintaining aspect ratio
+            const aspect = PITCH_WIDTH / PITCH_HEIGHT;
+            let w = window.innerWidth - 40;
+            let h = w / aspect;
+            if (h > window.innerHeight - 40) {
+                h = window.innerHeight - 40;
+                w = h * aspect;
+            }
+            this.canvas.width = PITCH_WIDTH;
+            this.canvas.height = PITCH_HEIGHT;
+            this.canvas.style.width = `${w}px`;
+            this.canvas.style.height = `${h}px`;
+        }
+
+        // --- Networking ---
+        
+        async init() {
+            // Auth
+            onAuthStateChanged(auth, (u) => {
+                if (u) {
+                    this.user = u;
+                    document.getElementById('loading-screen').classList.add('hidden');
+                    document.getElementById('main-menu').classList.remove('hidden');
+                } else {
+                    signInAnonymously(auth);
+                }
+            });
+        }
+
+        async createGame() {
+            if (!this.user) return;
+            
+            // Generate simple 4-char code
+            const code = Math.random().toString(36).substring(2, 6).toUpperCase();
+            this.gameId = code;
+            this.role = 'host';
+
+            // FIXED: Added 'matches' collection segment
+            const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'matches', `haxgame_${code}`);
+            
+            // Initial State
+            const initialState = {
+                host: this.user.uid,
+                guest: null,
+                status: 'waiting',
+                updatedAt: serverTimestamp(),
+                state: JSON.stringify(this.state),
+                guestInput: JSON.stringify({ x: 0, y: 0, kick: false }) // Guest writes here
+            };
+
+            await setDoc(gameRef, initialState);
+            
+            this.showScreen('lobby-screen');
+            document.getElementById('room-code-display').innerText = code;
+            
+            // Listen for join
+            this.subscribeToGame(code);
+        }
+
+        async joinGame(codeOverride = null) {
+            if (!this.user) return;
+            const code = codeOverride || document.getElementById('join-code').value.toUpperCase().trim();
+            if (code.length !== 4) {
+                document.getElementById('menu-status').innerText = "Invalid Code";
+                return;
+            }
+
+            // FIXED: Added 'matches' collection segment
+            const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'matches', `haxgame_${code}`);
+            
+            try {
+                await updateDoc(gameRef, {
+                    guest: this.user.uid,
+                    status: 'playing'
+                });
+                this.gameId = code;
+                this.role = 'guest';
+                this.subscribeToGame(code);
+            } catch (e) {
+                console.error(e);
+                document.getElementById('menu-status').innerText = "Room not found or full.";
+            }
+        }
+
+        subscribeToGame(code) {
+            // FIXED: Added 'matches' collection segment
+            const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'matches', `haxgame_${code}`);
+            
+            this.unsubGame = onSnapshot(gameRef, (snap) => {
+                if (!snap.exists()) {
+                    alert("Game ended by host");
+                    window.location.reload();
+                    return;
+                }
+                
+                const data = snap.data();
+
+                if (this.role === 'host') {
+                    // Host Logic: Check if guest joined
+                    if (data.status === 'playing' && this.state.status === 'waiting') {
+                        this.startGame();
+                    }
+                    // Read Guest Inputs
+                    if (data.guestInput) {
+                        this.remoteInput = JSON.parse(data.guestInput);
+                    }
+                } else {
+                    // Guest Logic: Read Server State
+                    if (data.status === 'playing' && this.state.status === 'waiting') {
+                        this.startGame();
+                    }
+                    // Interpolate State (Simple snap for now due to complexity of prediction)
+                    if (data.state) {
+                        const serverState = JSON.parse(data.state);
+                        // Lerp simply 50% to smooth jitter
+                        this.state.ball.x = this.lerp(this.state.ball.x, serverState.ball.x, 0.5);
+                        this.state.ball.y = this.lerp(this.state.ball.y, serverState.ball.y, 0.5);
+                        this.state.p1.x = this.lerp(this.state.p1.x, serverState.p1.x, 0.5);
+                        this.state.p1.y = this.lerp(this.state.p1.y, serverState.p1.y, 0.5);
+                        // My position (p2) - Trust server to prevent desync, but maybe predict locally
+                        this.state.p2.x = this.lerp(this.state.p2.x, serverState.p2.x, 0.5);
+                        this.state.p2.y = this.lerp(this.state.p2.y, serverState.p2.y, 0.5);
+                        this.state.score = serverState.score;
+                        
+                        // If game ended
+                        if (serverState.status === 'ended') {
+                            this.endGame(serverState.score);
+                        }
+                    }
+                }
+            });
+        }
+
+        lerp(start, end, t) {
+            return start * (1 - t) + end * t;
+        }
+
+        startGame() {
+            this.state.status = 'playing';
+            this.showScreen('hud');
+            this.resetPositions();
+            this.lastTime = performance.now();
+            requestAnimationFrame((t) => this.loop(t));
+        }
+
+        // --- Game Loop ---
+
+        loop(timestamp) {
+            if (this.state.status !== 'playing') return;
+            const dt = (timestamp - this.lastTime) / 1000;
+            this.lastTime = timestamp;
+
+            if (this.role === 'host') {
+                this.updatePhysics(dt);
+                
+                // Throttle network updates
+                if (timestamp - this.lastNetworkUpdate > NETWORK_RATE) {
+                    this.syncStateToFirebase();
+                    this.lastNetworkUpdate = timestamp;
+                }
+            } else {
+                // Guest: Send input
+                this.sendInput();
+                // Guest doesn't run physics, it just renders interpolated state
+            }
+
+            this.render();
+            this.gameLoopId = requestAnimationFrame((t) => this.loop(t));
+        }
+
+        // --- Physics Engine (Host Only) ---
+
+        updatePhysics(dt) {
+            // Constants
+            const PLAYER_SPEED = 200;
+            const PLAYER_DAMPING = 0.85;
+            const BALL_DAMPING = 0.98;
+            const KICK_POWER = 400;
+
+            // 1. Process Inputs to Velocities
+            
+            // Host Input (P1)
+            let p1Input = this.getInputVector(true); // Local keys
+            this.state.p1.vx += p1Input.x * PLAYER_SPEED * dt * 10;
+            this.state.p1.vy += p1Input.y * PLAYER_SPEED * dt * 10;
+            let p1Kick = this.keys[' '] || this.keys.ShiftLeft;
+
+            // Guest Input (P2)
+            let p2Input = this.remoteInput; // From Firestore
+            this.state.p2.vx += p2Input.x * PLAYER_SPEED * dt * 10;
+            this.state.p2.vy += p2Input.y * PLAYER_SPEED * dt * 10;
+            let p2Kick = p2Input.kick;
+
+            // 2. Apply Physics to Players
+            [this.state.p1, this.state.p2].forEach(p => {
+                p.x += p.vx * dt;
+                p.y += p.vy * dt;
+                p.vx *= PLAYER_DAMPING;
+                p.vy *= PLAYER_DAMPING;
+                
+                // Wall collisions (Player)
+                if (p.x < PLAYER_RADIUS) { p.x = PLAYER_RADIUS; p.vx = 0; }
+                if (p.x > PITCH_WIDTH - PLAYER_RADIUS) { p.x = PITCH_WIDTH - PLAYER_RADIUS; p.vx = 0; }
+                if (p.y < PLAYER_RADIUS) { p.y = PLAYER_RADIUS; p.vy = 0; }
+                if (p.y > PITCH_HEIGHT - PLAYER_RADIUS) { p.y = PITCH_HEIGHT - PLAYER_RADIUS; p.vy = 0; }
+            });
+
+            // 3. Ball Physics
+            let b = this.state.ball;
+            b.x += b.vx * dt;
+            b.y += b.vy * dt;
+            b.vx *= BALL_DAMPING;
+            b.vy *= BALL_DAMPING;
+
+            // 4. Ball-Wall Collision (and Goal check)
+            if (b.y < BALL_RADIUS) { b.y = BALL_RADIUS; b.vy *= -0.8; }
+            if (b.y > PITCH_HEIGHT - BALL_RADIUS) { b.y = PITCH_HEIGHT - BALL_RADIUS; b.vy *= -0.8; }
+
+            // Check X Walls (Goals are in the middle)
+            let inGoalZone = (b.y > (PITCH_HEIGHT - GOAL_HEIGHT)/2 && b.y < (PITCH_HEIGHT + GOAL_HEIGHT)/2);
+
+            if (b.x < BALL_RADIUS) {
+                if (inGoalZone) {
+                    this.score('blue');
+                } else {
+                    b.x = BALL_RADIUS; b.vx *= -0.8;
+                }
+            }
+            if (b.x > PITCH_WIDTH - BALL_RADIUS) {
+                if (inGoalZone) {
+                    this.score('red');
+                } else {
+                    b.x = PITCH_WIDTH - BALL_RADIUS; b.vx *= -0.8;
+                }
+            }
+
+            // 5. Player-Ball Collision & Kicking
+            this.resolveCircleCollision(this.state.p1, b, p1Kick);
+            this.resolveCircleCollision(this.state.p2, b, p2Kick);
+            
+            // 6. Player-Player Collision
+            this.resolvePlayerCollision(this.state.p1, this.state.p2);
+        }
+
+        resolveCircleCollision(player, ball, isKicking) {
+            const dx = ball.x - player.x;
+            const dy = ball.y - player.y;
+            const dist = Math.sqrt(dx*dx + dy*dy);
+            const minDist = PLAYER_RADIUS + BALL_RADIUS;
+
+            if (dist < minDist) {
+                // Normalize collision normal
+                const nx = dx / dist;
+                const ny = dy / dist;
+
+                // Push ball out
+                const overlap = minDist - dist;
+                ball.x += nx * overlap;
+                ball.y += ny * overlap;
+
+                // Kick logic
+                if (isKicking) {
+                    // Strong impulse
+                    ball.vx += nx * 400; // Kick power
+                    ball.vy += ny * 400;
+                } else {
+                    // Normal elastic collision (simplified)
+                    ball.vx += nx * 100; 
+                    ball.vy += ny * 100;
+                }
+            }
+        }
+
+        resolvePlayerCollision(p1, p2) {
+             const dx = p2.x - p1.x;
+             const dy = p2.y - p1.y;
+             const dist = Math.sqrt(dx*dx + dy*dy);
+             const minDist = PLAYER_RADIUS * 2;
+
+             if (dist < minDist) {
+                 const nx = dx / dist;
+                 const ny = dy / dist;
+                 const overlap = (minDist - dist) / 2;
+                 
+                 p1.x -= nx * overlap;
+                 p1.y -= ny * overlap;
+                 p2.x += nx * overlap;
+                 p2.y += ny * overlap;
+             }
+        }
+
+        getInputVector(isHost) {
+            let x = 0, y = 0;
+            if (this.keys.ArrowUp || this.keys.KeyW) y -= 1;
+            if (this.keys.ArrowDown || this.keys.KeyS) y += 1;
+            if (this.keys.ArrowLeft || this.keys.KeyA) x -= 1;
+            if (this.keys.ArrowRight || this.keys.KeyD) x += 1;
+            
+            // Normalize diagonal
+            if (x !== 0 && y !== 0) {
+                x *= 0.707;
+                y *= 0.707;
+            }
+            return { x, y };
+        }
+
+        score(team) {
+            if (team === 'red') this.state.score.red++;
+            else this.state.score.blue++;
+            
+            this.updateScoreUI();
+            
+            if (this.state.score.red >= 3 || this.state.score.blue >= 3) {
+                this.state.status = 'ended';
+                this.endGame(this.state.score);
+            } else {
+                this.resetPositions();
+            }
+        }
+
+        resetPositions() {
+            this.state.p1.x = 100; this.state.p1.y = PITCH_HEIGHT/2;
+            this.state.p1.vx = 0; this.state.p1.vy = 0;
+            
+            this.state.p2.x = PITCH_WIDTH-100; this.state.p2.y = PITCH_HEIGHT/2;
+            this.state.p2.vx = 0; this.state.p2.vy = 0;
+
+            this.state.ball.x = PITCH_WIDTH/2; this.state.ball.y = PITCH_HEIGHT/2;
+            this.state.ball.vx = 0; this.state.ball.vy = 0;
+        }
+
+        // --- Rendering ---
+
+        render() {
+            const ctx = this.ctx;
+            
+            // 1. Background (Grass Pattern)
+            ctx.fillStyle = '#4a6e46';
+            ctx.fillRect(0, 0, PITCH_WIDTH, PITCH_HEIGHT);
+            
+            // Lines
+            ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+            ctx.lineWidth = 3;
+            
+            // Center Line
+            ctx.beginPath();
+            ctx.moveTo(PITCH_WIDTH/2, 0);
+            ctx.lineTo(PITCH_WIDTH/2, PITCH_HEIGHT);
+            ctx.stroke();
+            
+            // Center Circle
+            ctx.beginPath();
+            ctx.arc(PITCH_WIDTH/2, PITCH_HEIGHT/2, 50, 0, Math.PI*2);
+            ctx.stroke();
+
+            // Goals (Visuals)
+            ctx.fillStyle = '#ecf0f1';
+            ctx.fillRect(0, (PITCH_HEIGHT-GOAL_HEIGHT)/2, 5, GOAL_HEIGHT); // Left
+            ctx.fillRect(PITCH_WIDTH-5, (PITCH_HEIGHT-GOAL_HEIGHT)/2, 5, GOAL_HEIGHT); // Right
+
+            // 2. Players
+            this.drawPlayer(this.state.p1, 'RED', this.role === 'host');
+            this.drawPlayer(this.state.p2, 'BLUE', this.role === 'guest');
+
+            // 3. Ball
+            ctx.beginPath();
+            ctx.arc(this.state.ball.x, this.state.ball.y, BALL_RADIUS, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+
+        drawPlayer(p, label, isMe) {
+            const ctx = this.ctx;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, PLAYER_RADIUS, 0, Math.PI * 2);
+            ctx.fillStyle = p.color;
+            ctx.fill();
+            
+            // Ring for active player
+            if (isMe) {
+                ctx.strokeStyle = '#f1c40f';
+                ctx.lineWidth = 3;
+                ctx.stroke();
+            } else {
+                ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
+        }
+
+        updateScoreUI() {
+            document.getElementById('score-red').innerText = this.state.score.red;
+            document.getElementById('score-blue').innerText = this.state.score.blue;
+        }
+
+        endGame(finalScore) {
+            this.state.status = 'ended';
+            document.getElementById('winner-screen').classList.remove('hidden');
+            document.getElementById('winner-text').innerText = 
+                finalScore.red > finalScore.blue ? "RED Wins!" : "BLUE Wins!";
+        }
+
+        // --- Helper Sync ---
+
+        async syncStateToFirebase() {
+            if (this.role !== 'host') return;
+            // FIXED: Added 'matches' collection segment
+            const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'matches', `haxgame_${this.gameId}`);
+            await updateDoc(gameRef, {
+                state: JSON.stringify(this.state)
+            });
+        }
+
+        async sendInput() {
+            if (this.role !== 'guest') return;
+            // Only send if changed to save bandwidth
+            const input = this.getInputVector(false);
+            const kick = this.keys[' '] || this.keys.ShiftLeft;
+            
+            // Simple throttling inside: only write if frame changed significantly? 
+            // Actually, Firestore writes are cheap enough for this demo if kept to ~10hz
+            // We'll just write to guestInput field
+            
+            // FIXED: Added 'matches' collection segment
+            const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'matches', `haxgame_${this.gameId}`);
+            
+            // We use updateDoc but wrapping in try/catch in case game deleted
+            try {
+                 await updateDoc(gameRef, {
+                    guestInput: JSON.stringify({ x: input.x, y: input.y, kick: kick })
+                });
+            } catch (e) { console.log("Error sending input", e); }
+        }
+
+        // --- UI Logic ---
+        handleKey(e, isDown) {
+            this.keys[e.key] = isDown;
+            this.keys[e.code] = isDown; // Fallback
+        }
+
+        showScreen(id) {
+            document.querySelectorAll('.ui-layer').forEach(el => {
+                if(el.id !== 'game-hud') el.classList.add('hidden');
+            });
+            if (id === 'hud') {
+                document.getElementById('game-hud').classList.remove('hidden');
+                document.getElementById('game-hud').style.display = 'flex';
+            } else if (id) {
+                document.getElementById(id).classList.remove('hidden');
+                if (id !== 'loading-screen') {
+                   document.getElementById('game-hud').classList.add('hidden');
+                }
+            }
+        }
+        
+        cancelGame() {
+             // Clean up if host
+             window.location.reload();
+        }
+        
+        resetGame() {
+             // Logic to reset would need to re-init handshake, easier to reload for now
+             window.location.reload();
+        }
+    }
+
+    // --- Init ---
+    const app = new HaxGame();
+    window.app = app; // Expose for buttons
+    app.init();
+
+</script>
+</body>
+</html>
